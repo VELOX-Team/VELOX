@@ -1,20 +1,24 @@
--- اجرا در Supabase > SQL Editor (یک‌بار). همه‌ی دستورها قابل‌تکرار و بی‌خطر هستند.
+-- VELOX — admin setup
+-- Run each section once in Supabase → SQL Editor.
+-- Do NOT run section 3 until the owner has registered and confirmed their email.
 
--- ۱) ستون frames برای نمای ۳۶۰ درجه
+-- 1) column for the 360° viewer frames
 alter table public.cars add column if not exists frames text[] not null default '{}';
 
--- ۲) فقط مدیر بتواند فهرست فایل‌های bucket را بخواند (لازم برای حذف عکس‌ها از صفحه‌ی مدیریت)
---    نمایش عمومی عکس‌ها به این قانون نیاز ندارد، چون bucket عمومی است.
+-- 2) admin-only listing of bucket files (needed so admins can delete files;
+--    public image URLs do not need it)
 drop policy if exists "images read admin" on storage.objects;
 create policy "images read admin" on storage.objects
   for select to authenticated
   using (bucket_id = 'car-images' and (select public.is_admin()));
 
--- ۳) ثبت کارفرما به‌عنوان مدیر
---    اول خود کارفرما باید در سایت ثبت‌نام کند و ایمیلش را تأیید کند.
---    بعد ایمیل او را جایگزین کنید و این دستور را اجرا کنید:
+-- 3) make the client (owner) an admin — AFTER the owner registered and confirmed their email:
 -- insert into public.admins (user_id)
 -- select id from auth.users where email = 'client@example.com';
 
--- برای گرفتن دسترسی مدیر از یک نفر:
--- delete from public.admins where user_id = (select id from auth.users where email = 'client@example.com');
+-- ---------------------------------------------------------------------------
+-- Verification (run separately and compare the result with the expected rules)
+-- ---------------------------------------------------------------------------
+-- select tablename, rowsecurity from pg_tables where schemaname = 'public';
+-- select schemaname, tablename, policyname, cmd, roles, qual, with_check
+-- from pg_policies where schemaname in ('public','storage') order by schemaname, tablename;

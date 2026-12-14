@@ -1,29 +1,55 @@
-import { photoUrl } from '../lib/supabase.js';
-import { RAW } from './raw.js';
+import { SUPABASE_URL, BUCKET } from '../lib/supabase.js';
+import { num } from '../lib/utils.js';
 
-const BR = { f296: 'Ferrari', p911: 'Porsche', m4: 'BMW', amg: 'Mercedes-AMG', supra: 'Toyota', r8: 'Audi', huracan: 'Lamborghini', m720s: 'McLaren' };
+export const ORDER = ['f296', 'p911', 'm4', 'amg', 'supra', 'r8', 'huracan', 'm720s'];
 
-// داده‌ی پشتیبان: اگر Supabase در دسترس نباشد، سایت همین فهرست را نشان می‌دهد
-export const FALLBACK = RAW.map(c => ({ ...c, br: BR[c.id], photos: [], frames: [] }));
-const ORDER = FALLBACK.map(c => c.id);
+/* Storage stores relative paths; the UI always works with public URLs. */
+export function publicUrl(path) {
+  if (!path) return '';
+  if (/^https?:\/\//i.test(path)) return path;
+  return `${SUPABASE_URL}/storage/v1/object/public/${BUCKET}/${String(path)
+    .split('/')
+    .map(encodeURIComponent)
+    .join('/')}`;
+}
 
-const num = (v, d = 0) => { const n = Number(v); return Number.isFinite(n) ? n : d; };
-
-// ردیف جدول cars در Supabase را به شکل کوتاه مورد استفاده‌ی رابط تبدیل می‌کند
-export const fromRow = r => {
-  const s = r.specs || {};
+export function mapRow(r) {
+  const sp = r && r.specs && typeof r.specs === 'object' ? r.specs : {};
   return {
-    id: r.id, n: r.name || r.id, tg: s.tagline || '', c: r.category || '',
-    p: num(r.price), hp: num(s.hp), s: num(s.zero_to_100), t: num(s.top_speed),
-    e: s.engine || '', y: num(s.year), seats: num(s.seats), d: r.description || '', br: s.brand || '',
-    photos: (r.photos || []).map(photoUrl),
-    frames: (r.frames || []).map(photoUrl),
-    created: r.created_at || ''
+    id: String((r && r.id) || ''),
+    n: (r && r.name) || 'بدون نام',
+    tg: sp.tagline || '',
+    c: (r && r.category) || 'اسپرت',
+    p: num(r && r.price, 0),
+    hp: num(sp.hp, 0),
+    s: num(sp.zero_to_100, 0),
+    t: num(sp.top_speed, 0),
+    e: sp.engine || '',
+    y: num(sp.year, 0),
+    seats: num(sp.seats, 2),
+    d: (r && r.description) || '',
+    br: sp.brand || '',
+    photos: Array.isArray(r && r.photos) ? r.photos.filter(Boolean).map(publicUrl) : [],
+    frames: Array.isArray(r && r.frames) ? r.frames.filter(Boolean).map(publicUrl) : [],
+    published: !r || r.published !== false,
+    created_at: (r && r.created_at) || '',
   };
-};
+}
 
-// خودروهای اصلی به همان ترتیب قبلی؛ خودروهای جدید بر اساس زمان ساخت
-export const sortCars = list => {
-  const rank = id => { const i = ORDER.indexOf(id); return i < 0 ? 1000 : i; };
-  return [...list].sort((a, b) => rank(a.id) - rank(b.id) || String(a.created).localeCompare(String(b.created)));
-};
+export function mapRows(rows) {
+  return sortCars((rows || []).map(mapRow).filter((c) => c.id));
+}
+
+/* Known cars keep their original order; new cars come after them, newest first. */
+export function sortCars(list) {
+  return [...list].sort((a, b) => {
+    const ia = ORDER.indexOf(a.id);
+    const ib = ORDER.indexOf(b.id);
+    if (ia >= 0 && ib >= 0) return ia - ib;
+    if (ia >= 0) return -1;
+    if (ib >= 0) return 1;
+    const ta = Date.parse(a.created_at) || 0;
+    const tb = Date.parse(b.created_at) || 0;
+    return tb - ta;
+  });
+}
