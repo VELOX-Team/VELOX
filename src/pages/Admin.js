@@ -1,253 +1,524 @@
 import { html, useState, useEffect } from '../lib/html.js';
-import { SB, BUCKET, photoUrl } from '../lib/supabase.js';
-import { fmt, money, nd, dec, CATS, OFF } from '../lib/utils.js';
+import { SB, OFF, adminErr, BUCKET } from '../lib/supabase.js';
+import { fmt, money, en, sortByName } from '../lib/utils.js';
+import { resizeImage, storagePath } from '../lib/image.js';
+import { publicUrl, ORDER } from '../data/cars.js';
 import { Ic } from '../components/Icon.js';
-import { toBlob } from '../lib/image.js';
 
-/*
-  صفحه‌ی مدیریت (فقط برای کارفرما).
-  نکته‌ی امنیتی: مخفی‌بودن این صفحه محافظت واقعی نیست. محافظت واقعی با قوانین RLS در Supabase است:
-  فقط کاربری که در جدول admins ثبت شده باشد می‌تواند در جدول cars یا bucket به نام car-images بنویسد.
-*/
+const CATS = ['اسپرت', 'سوپراسپرت'];
 
-const ID_RE = /^[a-z0-9][a-z0-9-]{1,39}$/;
-const EMPTY = { id: '', name: '', brand: '', category: CATS[0], price: '', hp: '', zero_to_100: '', top_speed: '', engine: '', year: '', seats: '', tagline: '', description: '', published: true };
+const emptyForm = () => ({
+  id: '',
+  name: '',
+  brand: '',
+  category: 'اسپرت',
+  price: '',
+  hp: '',
+  zero_to_100: '',
+  top_speed: '',
+  year: '',
+  seats: '2',
+  engine: '',
+  tagline: '',
+  description: '',
+  published: true,
+});
 
-const toForm = r => {
-  const s = r.specs || {};
-  const v = x => (x === undefined || x === null ? '' : String(x));
+const rowToForm = (r) => {
+  const sp = r.specs && typeof r.specs === 'object' ? r.specs : {};
   return {
-    id: r.id, name: r.name || '', brand: s.brand || '', category: r.category || CATS[0], price: v(r.price),
-    hp: v(s.hp), zero_to_100: v(s.zero_to_100), top_speed: v(s.top_speed), engine: s.engine || '',
-    year: v(s.year), seats: v(s.seats), tagline: s.tagline || '', description: r.description || '', published: r.published !== false
+    id: r.id || '',
+    name: r.name || '',
+    brand: sp.brand || '',
+    category: CATS.includes(r.category) ? r.category : 'اسپرت',
+    price: r.price == null ? '' : String(r.price),
+    hp: sp.hp == null ? '' : String(sp.hp),
+    zero_to_100: sp.zero_to_100 == null ? '' : String(sp.zero_to_100),
+    top_speed: sp.top_speed == null ? '' : String(sp.top_speed),
+    year: sp.year == null ? '' : String(sp.year),
+    seats: sp.seats == null ? '2' : String(sp.seats),
+    engine: sp.engine || '',
+    tagline: sp.tagline || '',
+    description: r.description || '',
+    published: r.published !== false,
   };
 };
 
-const inRange = (v, a, b, int) => {
-  const n = Number(v);
-  return v !== '' && Number.isFinite(n) && n >= a && n <= b && (!int || Number.isInteger(n));
-};
-
-const validate = (f, isNew) => {
+const validate = (f, isCreate) => {
   const e = {};
-  if (isNew && !ID_RE.test(f.id)) e.id = 'شناسه فقط شامل حروف کوچک انگلیسی، عدد و خط تیره باشد (۲ تا ۴۰ کاراکتر).';
-  if (f.name.trim().length < 2) e.name = 'نام خودرو را وارد کنید.';
+  if (isCreate && !/^[a-z0-9][a-z0-9-]{1,39}$/.test(f.id))
+    e.id = 'شناسه باید با حرف کوچک انگلیسی یا رقم شروع شود و فقط شامل حروف کوچک انگلیسی، رقم و خط تیره باشد (۲ تا ۴۰ کاراکتر).';
+  if (f.name.trim().length < 2) e.name = 'نام خودرو باید حداقل ۲ کاراکتر باشد.';
   if (!f.brand.trim()) e.brand = 'برند را وارد کنید.';
   if (!CATS.includes(f.category)) e.category = 'دسته را انتخاب کنید.';
-  if (!inRange(f.price, 1, 100000000000, true)) e.price = 'قیمت را به‌صورت عدد (دلار) وارد کنید.';
-  if (!inRange(f.hp, 1, 5000, true)) e.hp = 'قدرت (اسب‌بخار) را به‌صورت عدد وارد کنید.';
-  if (!inRange(f.zero_to_100, 0.5, 60, false)) e.zero_to_100 = 'شتاب ۰–۱۰۰ را به ثانیه وارد کنید (مثلاً 3.5).';
-  if (!inRange(f.top_speed, 50, 600, true)) e.top_speed = 'حداکثر سرعت را به km/h وارد کنید.';
+
+  const price = Number(f.price);
+  if (!Number.isInteger(price) || price < 1 || price > 100000000000)
+    e.price = 'قیمت باید عددی بین ۱ و ۱۰۰٬۰۰۰٬۰۰۰٬۰۰۰ باشد.';
+
+  const hp = Number(f.hp);
+  if (!Number.isInteger(hp) || hp < 1 || hp > 5000) e.hp = 'قدرت باید عددی بین ۱ و ۵۰۰۰ باشد.';
+
+  const z = Number(f.zero_to_100);
+  if (!Number.isFinite(z) || z < 0.5 || z > 60) e.zero_to_100 = 'شتاب ۰ تا ۱۰۰ باید بین ۰.۵ و ۶۰ ثانیه باشد.';
+
+  const top = Number(f.top_speed);
+  if (!Number.isInteger(top) || top < 50 || top > 600) e.top_speed = 'حداکثر سرعت باید بین ۵۰ و ۶۰۰ باشد.';
+
+  const year = Number(f.year);
+  if (!Number.isInteger(year) || year < 1950 || year > 2100) e.year = 'سال ساخت باید بین ۱۹۵۰ و ۲۱۰۰ باشد.';
+
+  const seats = Number(f.seats);
+  if (!Number.isInteger(seats) || seats < 1 || seats > 12) e.seats = 'ظرفیت باید بین ۱ و ۱۲ نفر باشد.';
+
   if (!f.engine.trim()) e.engine = 'پیشرانه را وارد کنید.';
-  if (!inRange(f.year, 1950, 2100, true)) e.year = 'سال ساخت درست نیست.';
-  if (!inRange(f.seats, 1, 12, true)) e.seats = 'ظرفیت را به‌صورت عدد وارد کنید.';
+  if (f.description.length > 2000) e.description = 'توضیحات حداکثر ۲۰۰۰ کاراکتر است.';
   return e;
 };
 
-const toPayload = f => ({
-  name: f.name.trim(), category: f.category, price: parseInt(f.price, 10),
-  description: f.description.trim(), published: !!f.published,
+const payload = (f) => ({
+  name: f.name.trim(),
+  category: f.category,
+  price: Number(f.price),
+  description: f.description.trim(),
+  published: !!f.published,
   specs: {
-    brand: f.brand.trim(), hp: parseInt(f.hp, 10), zero_to_100: Number(f.zero_to_100), top_speed: parseInt(f.top_speed, 10),
-    engine: f.engine.trim(), year: parseInt(f.year, 10), seats: parseInt(f.seats, 10), tagline: f.tagline.trim()
-  }
+    brand: f.brand.trim(),
+    hp: Number(f.hp),
+    zero_to_100: Number(f.zero_to_100),
+    top_speed: Number(f.top_speed),
+    engine: f.engine.trim(),
+    year: Number(f.year),
+    seats: Number(f.seats),
+    tagline: f.tagline.trim(),
+  },
 });
 
-const errMsg = e => {
-  const m = ((e && e.message) || '').toLowerCase(), c = e && e.code;
-  if (c === '23505') return 'این شناسه قبلاً استفاده شده است.';
-  if (c === '23503') return 'این خودرو در علاقه‌مندی‌های کاربران ثبت شده؛ به‌جای حذف، آن را از انتشار خارج کنید.';
-  if (c === '42501' || c === 'PGRST116' || m.includes('row-level security') || m.includes('not allowed')) return 'اجازه‌ی این کار را ندارید.';
-  if (m.includes('too large') || m.includes('exceeded') || m.includes('413')) return 'حجم فایل زیاد است (حداکثر ۳ مگابایت).';
-  if (m.includes('fetch') || m.includes('network')) return OFF;
-  return 'انجام نشد؛ دوباره تلاش کنید.';
-};
+const sortAdmin = (rows) =>
+  [...rows].sort((a, b) => {
+    const ia = ORDER.indexOf(a.id);
+    const ib = ORDER.indexOf(b.id);
+    if (ia >= 0 && ib >= 0) return ia - ib;
+    if (ia >= 0) return -1;
+    if (ib >= 0) return 1;
+    return (Date.parse(b.created_at) || 0) - (Date.parse(a.created_at) || 0);
+  });
 
-const sortFiles = files => [...files].sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
-const newPath = (id, kind) => id + '/' + (kind === 'frames' ? 'frames/' : '') + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8) + '.jpg';
-
-export function Admin({ ctx }) {
-  const { user, isAdmin, authReady, go, say, reloadCars } = ctx;
-  const [rows, setRows] = useState(null);
+export default function Admin({ ctx }) {
+  const { user, isAdmin, authLoading, go, say, reloadCars } = ctx;
+  const [rows, setRows] = useState([]);
+  const [loading, setLoading] = useState(false);
   const [loadErr, setLoadErr] = useState('');
-  const [ed, setEd] = useState(null); // { isNew, id, form, errs }
-  const [busy, setBusy] = useState(false);
+  const [rowErr, setRowErr] = useState('');
+  const [mode, setMode] = useState('list');
+  const [form, setForm] = useState(emptyForm());
+  const [formErr, setFormErr] = useState({});
+  const [saving, setSaving] = useState(false);
+  const [uploading, setUploading] = useState('');
+  const [framesOk, setFramesOk] = useState(true);
 
   const load = async () => {
-    try {
-      const r = await SB.from('cars').select('*').order('created_at', { ascending: true });
-      if (r.error) { setLoadErr('خواندن فهرست خودروها ممکن نشد.'); setRows([]); return; }
-      setLoadErr(''); setRows(r.data || []);
-    } catch (e) { setLoadErr(OFF); setRows([]); }
-  };
-  useEffect(() => { if (isAdmin) load(); }, [isAdmin]);
-
-  const refresh = async () => { await load(); reloadCars(); };
-  const run = async fn => {
-    if (busy) return;
-    setBusy(true);
-    try { await fn(); } catch (e) { say(errMsg(e)); }
-    setBusy(false);
-  };
-
-  // ---------- دسترسی ----------
-  const shell = inner => html`<div class="page"><div class="wrap">${inner}</div></div>`;
-  if (!authReady || (user && isAdmin === null)) return shell(html`<p class="muted" role="status">در حال بررسی دسترسی…</p>`);
-  if (!user) return shell(html`<div class="auth" style=${{ textAlign: 'center' }}><h2 style=${{ marginBottom: 12 }}>برای ورود به بخش مدیریت <em>وارد شوید</em></h2><p class="muted" style=${{ marginBottom: 24 }}>این بخش فقط برای مدیر سایت است.</p><button class="btn" onClick=${() => go('login')}>ورود</button></div>`);
-  if (!isAdmin) return shell(html`<div class="auth" style=${{ textAlign: 'center' }}><h2 style=${{ marginBottom: 12 }}>دسترسی <em>ندارید</em></h2><p class="muted" style=${{ marginBottom: 24 }}>این بخش فقط برای مدیر سایت است.</p><button class="btn" onClick=${() => go('home')}>بازگشت به خانه</button></div>`);
-
-  // ---------- عملیات ----------
-  const hasFrames = !!rows && rows.some(r => 'frames' in r);
-  const cur = ed && !ed.isNew ? (rows || []).find(r => r.id === ed.id) : null;
-  const setField = (k, v) => setEd(s => ({ ...s, form: { ...s.form, [k]: v }, errs: { ...s.errs, [k]: '' } }));
-  const openNew = () => setEd({ isNew: true, id: '', form: { ...EMPTY }, errs: {} });
-  const openEdit = r => { setEd({ isNew: false, id: r.id, form: toForm(r), errs: {} }); window.scrollTo(0, 0); };
-
-  const save = () => run(async () => {
-    const errs = validate(ed.form, ed.isNew);
-    if (Object.keys(errs).length) { setEd(s => ({ ...s, errs })); say('موارد مشخص‌شده را اصلاح کنید.'); return; }
-    const payload = toPayload(ed.form);
-    if (ed.isNew) {
-      const r = await SB.from('cars').insert({ id: ed.form.id, ...payload }).select('*').single();
-      if (r.error) throw r.error;
-      await refresh();
-      setEd({ isNew: false, id: r.data.id, form: toForm(r.data), errs: {} });
-      say('خودرو ساخته شد؛ حالا می‌توانید تصویر اضافه کنید.');
-    } else {
-      const r = await SB.from('cars').update(payload).eq('id', ed.id).select('id').single();
-      if (r.error) throw r.error;
-      await refresh();
-      say('تغییرات ذخیره شد');
+    if (!SB) {
+      setLoadErr(OFF);
+      return;
     }
-  });
-
-  const togglePub = r => run(async () => {
-    const x = await SB.from('cars').update({ published: !(r.published !== false) }).eq('id', r.id).select('id').single();
-    if (x.error) throw x.error;
-    await refresh();
-    say(r.published !== false ? 'از انتشار خارج شد' : 'منتشر شد');
-  });
-
-  const del = r => run(async () => {
-    if (!window.confirm('«' + r.name + '» برای همیشه حذف شود؟')) return;
-    const files = [...(r.photos || []), ...(r.frames || [])];
-    const x = await SB.from('cars').delete().eq('id', r.id).select('id');
-    if (x.error) throw x.error;
-    if (!x.data || !x.data.length) { say('اجازه‌ی حذف ندارید.'); return; }
-    if (files.length) SB.storage.from(BUCKET).remove(files).then(() => {}, () => {});
-    if (ed && ed.id === r.id) setEd(null);
-    await refresh();
-    say('حذف شد');
-  });
-
-  const uploadAll = async (id, kind, files) => {
-    const list = sortFiles(files), paths = [], max = kind === 'frames' ? 1280 : 1800;
+    setLoading(true);
+    setLoadErr('');
     try {
-      for (let k = 0; k < list.length; k++) {
-        say('در حال بارگذاری ' + fmt(k + 1) + ' از ' + fmt(list.length) + '…');
-        const b = await toBlob(list[k], max);
-        if (!b) continue;
-        const p = newPath(id, kind);
-        const r = await SB.storage.from(BUCKET).upload(p, b, { contentType: 'image/jpeg', cacheControl: '31536000', upsert: false });
-        if (r.error) throw r.error;
-        paths.push(p);
-      }
+      const [listRes, probe] = await Promise.all([
+        SB.from('cars').select('*'),
+        SB.from('cars').select('frames').limit(1),
+      ]);
+      if (listRes.error) setLoadErr(adminErr(listRes.error));
+      else setRows(sortAdmin(listRes.data || []));
+      setFramesOk(!probe.error);
     } catch (e) {
-      if (paths.length) SB.storage.from(BUCKET).remove(paths).then(() => {}, () => {});
-      throw e;
+      setLoadErr(OFF);
+    } finally {
+      setLoading(false);
     }
-    if (!paths.length) throw new Error('invalid image');
-    return paths;
   };
 
-  const setMedia = async (r, kind, next, drop) => {
-    const x = await SB.from('cars').update({ [kind]: next }).eq('id', r.id).select('id').single();
-    if (x.error) throw x.error;
-    if (drop && drop.length) SB.storage.from(BUCKET).remove(drop).then(() => {}, () => {});
-    await refresh();
+  useEffect(() => {
+    if (isAdmin === true) load();
+  }, [isAdmin]);
+
+  const setField = (k, v) => {
+    setForm((x) => ({ ...x, [k]: v }));
+    setFormErr((e) => ({ ...e, [k]: '' }));
   };
 
-  const addMedia = (r, kind, files) => { if (!files || !files.length) return; run(async () => {
-    const paths = await uploadAll(r.id, kind, files);
-    const old = r[kind] || [];
-    if (kind === 'frames') await setMedia(r, kind, paths, old); else await setMedia(r, kind, [...old, ...paths], []);
-    say(fmt(paths.length) + ' تصویر ذخیره شد');
-  }); };
-  const delMedia = (r, kind, i) => run(async () => {
-    const old = r[kind] || [];
-    await setMedia(r, kind, old.filter((_, k) => k !== i), [old[i]]);
+  const openCreate = () => {
+    setForm(emptyForm());
+    setFormErr({});
+    setRowErr('');
+    setMode('create');
+    window.scrollTo(0, 0);
+  };
+
+  const openEdit = (r) => {
+    setForm(rowToForm(r));
+    setFormErr({});
+    setRowErr('');
+    setMode('edit');
+    window.scrollTo(0, 0);
+  };
+
+  const backToList = async () => {
+    setMode('list');
+    setFormErr({});
+    setRowErr('');
+    await load();
+  };
+
+  const save = async () => {
+    const e = validate(form, mode === 'create');
+    setFormErr(e);
+    if (Object.keys(e).length) return;
+    if (!SB) {
+      say(OFF);
+      return;
+    }
+    setSaving(true);
+    setRowErr('');
+    const body = payload(form);
+    let error = null;
+    try {
+      if (mode === 'create') {
+        const r = await SB.from('cars').insert({ id: form.id, ...body });
+        error = r.error;
+        if (!error) {
+          setMode('edit');
+          say('خودرو ایجاد شد؛ اکنون می‌توانید عکس اضافه کنید.');
+        }
+      } else {
+        const r = await SB.from('cars').update(body).eq('id', form.id);
+        error = r.error;
+        if (!error) say('تغییرات ذخیره شد');
+      }
+    } catch (err) {
+      error = err;
+    }
+    setSaving(false);
+    if (error) {
+      setRowErr(adminErr(error));
+      return;
+    }
+    await load();
+    reloadCars();
+  };
+
+  const togglePublished = async (r) => {
+    if (!SB) return;
+    setRowErr('');
+    const res = await SB.from('cars').update({ published: !r.published }).eq('id', r.id);
+    if (res.error) {
+      setRowErr(adminErr(res.error));
+      return;
+    }
+    await load();
+    reloadCars();
+    say(r.published ? 'خودرو از انتشار خارج شد' : 'خودرو منتشر شد');
+  };
+
+  const deleteCar = async (r) => {
+    if (!SB) return;
+    if (!window.confirm('خودروی «' + r.name + '» حذف شود؟ این کار قابل بازگشت نیست.')) return;
+    setRowErr('');
+    const res = await SB.from('cars').delete().eq('id', r.id);
+    if (res.error) {
+      setRowErr(adminErr(res.error));
+      return;
+    }
+    const files = [...(r.photos || []), ...(r.frames || [])];
+    if (files.length) {
+      try {
+        await SB.storage.from(BUCKET).remove(files);
+      } catch (e) {}
+    }
+    if (mode === 'edit' && form.id === r.id) setMode('list');
+    await load();
+    reloadCars();
+    say('خودرو حذف شد');
+  };
+
+  const uploadFiles = async (r, kind, files, at) => {
+    if (!SB || !files || !files.length) return;
+    if (kind === 'frames' && !framesOk) {
+      setRowErr('ستون frames هنوز ساخته نشده است؛ ابتدا SQL موجود در supabase/admin-setup.sql را اجرا کنید.');
+      return;
+    }
+    setRowErr('');
+    setUploading(r.id + ':' + kind);
+    const list = sortByName(files);
+    const paths = [];
+    try {
+      for (const f of list) {
+        const blob = await resizeImage(f, kind === 'frames' ? 1280 : 1800);
+        if (!blob) continue;
+        if (blob.size > 3 * 1024 * 1024) {
+          setRowErr('حجم فایل بیشتر از ۳ مگابایت است.');
+          continue;
+        }
+        const path = storagePath(r.id, kind);
+        const up = await SB.storage.from(BUCKET).upload(path, blob, {
+          contentType: 'image/jpeg',
+          cacheControl: '31536000',
+          upsert: false,
+        });
+        if (up.error) {
+          setRowErr(adminErr(up.error));
+          continue;
+        }
+        paths.push(path);
+      }
+      if (!paths.length) return;
+
+      const old = Array.isArray(r[kind]) ? r[kind] : [];
+      let next;
+      if (kind === 'frames') next = paths;
+      else if (at != null) next = old.map((p, i) => (i === at ? paths[0] : p));
+      else next = [...old, ...paths];
+
+      const res = await SB.from('cars').update({ [kind]: next }).eq('id', r.id);
+      if (res.error) {
+        await SB.storage.from(BUCKET).remove(paths);
+        setRowErr(adminErr(res.error));
+        return;
+      }
+
+      const removed = kind === 'frames' ? old : at != null ? [old[at]] : [];
+      if (removed.filter(Boolean).length) {
+        try {
+          await SB.storage.from(BUCKET).remove(removed.filter(Boolean));
+        } catch (e) {}
+      }
+      await load();
+      reloadCars();
+      say(kind === 'frames' ? 'فریم‌های ۳۶۰ درجه ذخیره شد' : fmt(paths.length) + ' تصویر ذخیره شد');
+    } catch (e) {
+      setRowErr(adminErr(e));
+    } finally {
+      setUploading('');
+    }
+  };
+
+  const removeFiles = async (r, kind, i) => {
+    if (!SB) return;
+    setRowErr('');
+    const old = Array.isArray(r[kind]) ? r[kind] : [];
+    const drop = i == null ? old : [old[i]];
+    const next = i == null ? [] : old.filter((_, k) => k !== i);
+    const res = await SB.from('cars').update({ [kind]: next }).eq('id', r.id);
+    if (res.error) {
+      setRowErr(adminErr(res.error));
+      return;
+    }
+    if (drop.filter(Boolean).length) {
+      try {
+        await SB.storage.from(BUCKET).remove(drop.filter(Boolean));
+      } catch (e) {}
+    }
+    await load();
+    reloadCars();
     say('حذف شد');
-  });
-  const clearMedia = (r, kind) => run(async () => {
-    if (!window.confirm('همه‌ی تصویرها حذف شوند؟')) return;
-    await setMedia(r, kind, [], r[kind] || []);
-    say('حذف شد');
-  });
-  const replaceMedia = (r, kind, i, file) => { if (!file) return; run(async () => {
-    const [p] = await uploadAll(r.id, kind, [file]);
-    const old = r[kind] || [], next = old.slice(); next[i] = p;
-    await setMedia(r, kind, next, [old[i]]);
-    say('جایگزین شد');
-  }); };
-  const cover = (r, i) => run(async () => {
-    const old = r.photos || [], next = [old[i], ...old.filter((_, k) => k !== i)];
-    await setMedia(r, 'photos', next, []);
-    say('به‌عنوان تصویر اصلی انتخاب شد');
-  });
+  };
 
-  // ---------- رابط ----------
-  const F = (k, label, o = {}) => html`<div class=${'fld' + (ed.errs[k] ? ' bad' : '')} key=${k}><label for=${'ad-' + k}>${label}</label>
-    ${o.area ? html`<textarea id=${'ad-' + k} rows="4" maxlength="2000" value=${ed.form[k]} onChange=${e => setField(k, e.target.value)}></textarea>`
-    : html`<input id=${'ad-' + k} type="text" inputmode=${o.mode || 'text'} maxlength=${o.max || 80} value=${ed.form[k]} disabled=${!!o.disabled} onChange=${e => setField(k, o.num ? nd(e.target.value) : o.dec ? dec(e.target.value) : o.id ? e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, '') : e.target.value)} style=${o.ltr ? { direction: 'ltr', textAlign: 'left' } : null}/>`}
-    ${ed.errs[k] ? html`<div class="err" role="alert">${ed.errs[k]}</div>` : o.hint ? html`<div class="hint">${o.hint}</div>` : null}</div>`;
+  const makeCover = async (r, i) => {
+    if (!SB || i === 0) return;
+    setRowErr('');
+    const old = Array.isArray(r.photos) ? r.photos : [];
+    const next = [old[i], ...old.filter((_, k) => k !== i)];
+    const res = await SB.from('cars').update({ photos: next }).eq('id', r.id);
+    if (res.error) {
+      setRowErr(adminErr(res.error));
+      return;
+    }
+    await load();
+    reloadCars();
+    say('تصویر اصلی تغییر کرد');
+  };
 
-  const thumbs = (r, kind) => html`<div class="mth">${(r[kind] || []).map((p, i) => html`<span class="mtb" key=${p}><img src=${photoUrl(p)} alt=""/>
-    <button type="button" aria-label="حذف تصویر" disabled=${busy} onClick=${() => delMedia(r, kind, i)}>✕</button>
-    <label aria-label="جایگزینی تصویر">⟳<input type="file" accept="image/*" hidden onChange=${e => { replaceMedia(r, kind, i, e.target.files[0]); e.target.value = ''; }}/></label>
-    ${kind === 'photos' && i > 0 ? html`<button type="button" class="cv" aria-label="انتخاب به‌عنوان تصویر اصلی" disabled=${busy} onClick=${() => cover(r, i)}>★</button>` : null}</span>`)}</div>`;
+  const numField = (k, label, opts = {}) => html`<div class=${'fld' + (formErr[k] ? ' bad' : '')}>
+    <label for=${'ad-' + k}>${label}</label>
+    <input id=${'ad-' + k} type="text" inputmode=${opts.decimal ? 'decimal' : 'numeric'} value=${form[k]}
+      aria-invalid=${!!formErr[k]}
+      onInput=${(ev) => setField(k, en(ev.target.value).replace(opts.decimal ? /[^\d.]/g : /[^\d]/g, ''))}/>
+    ${formErr[k] ? html`<div class="err" role="alert">${formErr[k]}</div>` : null}
+  </div>`;
 
-  const mediaBlock = (r, kind, title, note) => html`<div class="amed"><div class="muted">${title} · ${fmt((r[kind] || []).length)}</div>${note ? html`<div class="hint" style=${{ color: '#8c8a84', fontSize: 12.5 }}>${note}</div>` : null}${thumbs(r, kind)}
-    <label class="btn ghost sm"><${Ic} n="plus"/>${kind === 'frames' && (r.frames || []).length ? 'جایگزینی فریم‌ها' : 'افزودن تصویر'}<input type="file" accept="image/*" multiple hidden onChange=${e => { addMedia(r, kind, e.target.files); e.target.value = ''; }}/></label>
-    ${(r[kind] || []).length ? html` <button class="rm" disabled=${busy} onClick=${() => clearMedia(r, kind)}>حذف همه</button>` : null}</div>`;
+  const textField = (k, label, opts = {}) => html`<div class=${'fld' + (formErr[k] ? ' bad' : '')}>
+    <label for=${'ad-' + k}>${label}</label>
+    <input id=${'ad-' + k} type="text" value=${form[k]} maxlength=${opts.max || 200}
+      disabled=${!!opts.disabled}
+      aria-invalid=${!!formErr[k]}
+      onInput=${(ev) => setField(k, ev.target.value)}/>
+    ${formErr[k] ? html`<div class="err" role="alert">${formErr[k]}</div>` : null}
+    ${opts.hint ? html`<div class="hint">${opts.hint}</div>` : null}
+  </div>`;
 
-  const editor = ed ? html`<div class="auth adm-ed"><div class="eyebrow">${ed.isNew ? 'New car' : 'Edit car'}</div>
-    <h2 style=${{ margin: '6px 0 22px' }}>${ed.isNew ? html`افزودن <em>خودرو</em>` : html`ویرایش <em>${ed.form.name || ed.id}</em>`}</h2>
-    <div class="agrid">
-      ${F('id', 'شناسه (انگلیسی، یک‌بار تعیین می‌شود)', { ltr: true, id: true, max: 40, disabled: !ed.isNew, hint: 'مثال: huracan یا bmw-m4' })}
-      ${F('name', 'نام خودرو', { max: 80, ltr: true })}
-      ${F('brand', 'برند', { max: 40, ltr: true })}
-      <div class=${'fld' + (ed.errs.category ? ' bad' : '')}><label for="ad-category">دسته</label><select id="ad-category" value=${ed.form.category} onChange=${e => setField('category', e.target.value)}>${CATS.map(c => html`<option key=${c} value=${c}>${c}</option>`)}</select></div>
-      ${F('price', 'قیمت ($)', { num: true, mode: 'numeric', max: 12, ltr: true })}
-      ${F('hp', 'قدرت (hp)', { num: true, mode: 'numeric', max: 4, ltr: true })}
-      ${F('zero_to_100', 'شتاب ۰–۱۰۰ (ثانیه)', { dec: true, mode: 'decimal', max: 5, ltr: true })}
-      ${F('top_speed', 'حداکثر سرعت (km/h)', { num: true, mode: 'numeric', max: 3, ltr: true })}
-      ${F('year', 'سال ساخت', { num: true, mode: 'numeric', max: 4, ltr: true })}
-      ${F('seats', 'ظرفیت (نفر)', { num: true, mode: 'numeric', max: 2, ltr: true })}
-    </div>
-    ${F('engine', 'پیشرانه')}
-    ${F('tagline', 'شعار کوتاه (انگلیسی)', { ltr: true })}
-    ${F('description', 'توضیحات', { area: true })}
-    <div class="fld"><label class="chk"><input type="checkbox" checked=${ed.form.published} onChange=${e => setField('published', e.target.checked)}/><span>این خودرو در سایت نمایش داده شود</span></label></div>
-    <div class="aact2"><button class="btn" disabled=${busy} onClick=${save}>${ed.isNew ? 'ساخت خودرو' : 'ذخیره تغییرات'}</button><button class="btn ghost" disabled=${busy} onClick=${() => setEd(null)}>بستن</button></div>
-    ${cur ? html`<div class="amedia"><h3>تصاویر</h3>
-      <p class="muted">اولین تصویر روی کارت و صفحه‌ی اصلی نمایش داده می‌شود. با ★ هر تصویر را اصلی کنید. فرمت JPG، PNG یا WebP؛ عکس‌ها خودکار کوچک می‌شوند. فقط عکس‌هایی را بارگذاری کنید که حق استفاده از آن‌ها را دارید.</p>
-      ${mediaBlock(cur, 'photos', 'تصاویر اصلی')}
-      ${hasFrames ? mediaBlock(cur, 'frames', 'فریم‌های ۳۶۰°', '۲۴ تا ۷۲ عکس از دور تا دور خودرو با فاصله‌ی زاویه‌ی برابر؛ فایل‌ها را شماره‌گذاری کنید (۰۱، ۰۲، …).')
-        : html`<p class="muted">برای فعال‌شدن نمای ۳۶۰°، ستون frames باید در جدول cars ساخته شود (SQL در راهنمای تحویل پروژه آمده است).</p>`}</div>`
-      : ed.isNew ? html`<p class="muted" style=${{ marginTop: 18 }}>بعد از ساخت خودرو، بخش بارگذاری تصویر باز می‌شود.</p>` : null}</div>` : null;
+  const photoBlock = (r) => {
+    const photos = Array.isArray(r.photos) ? r.photos : [];
+    const frames = Array.isArray(r.frames) ? r.frames : [];
+    const busyKey = uploading === r.id + ':photos';
+    const busyFrames = uploading === r.id + ':frames';
+    return html`<div class="adm-media">
+      <h3>عکس‌های خودرو <span class="muted">(${fmt(photos.length)})</span></h3>
+      <div class="adm-photos">
+        ${photos.map((p, i) => html`<div class="adm-photo" key=${p + i}>
+          <img src=${publicUrl(p)} alt=${'عکس ' + fmt(i + 1)} loading="lazy"/>
+          <div class="adm-photo-btns">
+            <button type="button" title="تصویر اصلی" aria-label="انتخاب به‌عنوان تصویر اصلی" onClick=${() => makeCover(r, i)}>★</button>
+            <label title="جایگزینی" aria-label="جایگزینی عکس">⟳
+              <input type="file" accept="image/jpeg,image/png,image/webp" hidden
+                onChange=${(e) => { uploadFiles(r, 'photos', e.target.files, i); e.target.value = ''; }}/>
+            </label>
+            <button type="button" title="حذف" aria-label="حذف عکس" onClick=${() => removeFiles(r, 'photos', i)}>✕</button>
+          </div>
+          ${i === 0 ? html`<span class="adm-cover">کاور</span>` : null}
+        </div>`)}
+        <label class="adm-add">
+          ${busyKey ? 'در حال بارگذاری…' : 'افزودن عکس'}
+          <input type="file" accept="image/jpeg,image/png,image/webp" multiple hidden
+            onChange=${(e) => { uploadFiles(r, 'photos', e.target.files); e.target.value = ''; }}/>
+        </label>
+      </div>
+      ${photos.length ? html`<button type="button" class="rm" onClick=${() => removeFiles(r, 'photos')}>حذف همه عکس‌ها</button>` : null}
+
+      <h3 style=${{ marginTop: 26 }}>فریم‌های ۳۶۰° <span class="muted">(${fmt(frames.length)})</span></h3>
+      ${!framesOk
+        ? html`<p class="adm-note">ستون frames هنوز در دیتابیس ساخته نشده است. برای فعال‌شدن این بخش، SQL موجود در فایل <b>supabase/admin-setup.sql</b> را در Supabase → SQL Editor اجرا کنید.</p>`
+        : html`<div class="adm-photos">
+            ${frames.slice(0, 12).map((p, i) => html`<div class="adm-photo" key=${p + i}>
+              <img src=${publicUrl(p)} alt=${'فریم ' + fmt(i + 1)} loading="lazy"/>
+            </div>`)}
+            <label class="adm-add">
+              ${busyFrames ? 'در حال بارگذاری…' : frames.length ? 'جایگزینی فریم‌ها' : 'افزودن فریم‌ها'}
+              <input type="file" accept="image/jpeg,image/png,image/webp" multiple hidden
+                onChange=${(e) => { uploadFiles(r, 'frames', e.target.files); e.target.value = ''; }}/>
+            </label>
+          </div>
+          ${frames.length ? html`<button type="button" class="rm" onClick=${() => removeFiles(r, 'frames')}>حذف همه فریم‌ها</button>` : null}
+          <p class="hint">۲۴ تا ۷۲ عکس از دور تا دور خودرو با فاصله زاویه برابر؛ فایل‌ها را شماره‌گذاری کنید (۰۱، ۰۲، …).</p>`}
+    </div>`;
+  };
+
+  if (authLoading) {
+    return html`<div class="page"><div class="wrap"><p class="muted" role="status">در حال بررسی دسترسی…</p></div></div>`;
+  }
+  if (!user) {
+    return html`<div class="page"><div class="wrap"><div class="auth" style=${{ textAlign: 'center' }}>
+      <h2 style=${{ marginBottom: 12 }}>برای مدیریت <em>وارد شوید</em></h2>
+      <p class="muted" style=${{ marginBottom: 24 }}>این بخش فقط برای مدیر سایت است.</p>
+      <button class="btn" onClick=${() => go('login')}>ورود</button>
+    </div></div></div>`;
+  }
+  if (isAdmin === null) {
+    return html`<div class="page"><div class="wrap"><p class="muted" role="status">در حال بررسی دسترسی…</p></div></div>`;
+  }
+  if (isAdmin === false) {
+    return html`<div class="page"><div class="wrap"><div class="auth" style=${{ textAlign: 'center' }}>
+      <h2 style=${{ marginBottom: 12 }}>دسترسی <em>ندارید</em></h2>
+      <p class="muted" style=${{ marginBottom: 24 }}>این صفحه فقط برای مدیر سایت است.</p>
+      <button class="btn ghost" onClick=${() => go('home')}>بازگشت به خانه</button>
+    </div></div></div>`;
+  }
+
+  if (mode === 'list') {
+    return html`<div class="page"><div class="wrap">
+      <div class="adm-head">
+        <div>
+          <div class="eyebrow">Admin</div>
+          <h2 style=${{ marginTop: 6 }}>مدیریت <em>خودروها</em></h2>
+          <p class="muted">همه خودروها، شامل پیش‌نویس‌ها.</p>
+        </div>
+        <button class="btn" onClick=${openCreate}><${Ic} n="plus"/>خودروی جدید</button>
+      </div>
+
+      ${loadErr ? html`<div class="adm-note" role="alert">${loadErr} <button class="rm" onClick=${load}>تلاش دوباره</button></div>` : null}
+      ${rowErr ? html`<div class="adm-note" role="alert">${rowErr}</div>` : null}
+      ${loading ? html`<p class="muted" role="status">در حال بارگذاری…</p>` : null}
+
+      ${!loading && !rows.length && !loadErr
+        ? html`<div class="empty">هنوز خودرویی ثبت نشده است.<br/><br/><button class="btn" onClick=${openCreate}>ساخت اولین خودرو</button></div>`
+        : null}
+
+      ${rows.length
+        ? html`<div class="adm-list">
+            ${rows.map((r) => html`<div class="adm-row" key=${r.id}>
+              <div class="adm-row-main">
+                <b>${r.name}</b>
+                <span class="muted">${r.id} · ${r.category} · ${money(r.price)}</span>
+              </div>
+              <div class="adm-row-meta">
+                <span class=${'adm-badge' + (r.published ? ' on' : '')}>${r.published ? 'منتشرشده' : 'پیش‌نویس'}</span>
+                <span class="muted">${fmt((r.photos || []).length)} عکس</span>
+              </div>
+              <div class="adm-row-actions">
+                <button class="btn ghost sm" onClick=${() => openEdit(r)}>ویرایش</button>
+                <button class="btn ghost sm" onClick=${() => togglePublished(r)}>${r.published ? 'خروج از انتشار' : 'انتشار'}</button>
+                <button class="rm" onClick=${() => deleteCar(r)}>حذف</button>
+              </div>
+            </div>`)}
+          </div>`
+        : null}
+    </div></div>`;
+  }
+
+  const current = rows.find((r) => r.id === form.id);
 
   return html`<div class="page"><div class="wrap">
-    <div class="head" style=${{ marginBottom: 20 }}><div><div class="eyebrow">Admin</div><h2 style=${{ marginTop: 6, fontSize: 34 }}>مدیریت <em>خودروها</em></h2>
-      <p class="muted">${user.email} · دسترسی مدیر فعال است</p></div>
-      <button class="btn" disabled=${busy} onClick=${openNew}><${Ic} n="plus"/>افزودن خودرو</button></div>
-    ${loadErr ? html`<div class="empty" role="alert" style=${{ marginBottom: 20, padding: 24 }}>${loadErr}</div>` : null}
-    ${editor}
-    ${rows === null ? html`<p class="muted" role="status">در حال بارگذاری…</p>` : null}
-    ${rows && !rows.length && !loadErr ? html`<div class="empty">هنوز خودرویی ثبت نشده است.</div>` : null}
-    <div class="alist">${(rows || []).map(r => html`<div class="arow" key=${r.id}>
-      <div><b>${r.name}</b><div class="muted">${r.id} · ${r.category} · ${money(r.price || 0)} · ${r.published !== false ? 'منتشرشده' : 'پیش‌نویس (مخفی)'} · ${fmt((r.photos || []).length)} تصویر</div></div>
-      <div class="aact"><button class="btn ghost sm" disabled=${busy} onClick=${() => openEdit(r)}>ویرایش</button>
-        <button class="btn ghost sm" disabled=${busy} onClick=${() => togglePub(r)}>${r.published !== false ? 'مخفی‌کردن' : 'انتشار'}</button>
-        <button class="rm" disabled=${busy} onClick=${() => del(r)}>حذف</button></div></div>`)}</div>
+    <div class="adm-head">
+      <div>
+        <div class="eyebrow">Admin</div>
+        <h2 style=${{ marginTop: 6 }}>${mode === 'create' ? 'خودروی' : 'ویرایش'} <em>${mode === 'create' ? 'جدید' : form.name}</em></h2>
+      </div>
+      <button class="btn ghost" onClick=${backToList}>بازگشت به فهرست</button>
+    </div>
+
+    ${rowErr ? html`<div class="adm-note" role="alert">${rowErr}</div>` : null}
+
+    <div class="adm-form">
+      <div class="adm-grid">
+        ${textField('id', 'شناسه (id)', { disabled: mode !== 'create', max: 40, hint: mode === 'create' ? 'حروف کوچک انگلیسی، رقم و خط تیره؛ بعد از ساخت قابل تغییر نیست.' : 'شناسه بعد از ساخت قابل تغییر نیست.' })}
+        ${textField('name', 'نام خودرو', { max: 120 })}
+        ${textField('brand', 'برند', { max: 80 })}
+        <div class=${'fld' + (formErr.category ? ' bad' : '')}>
+          <label for="ad-category">دسته</label>
+          <select id="ad-category" value=${form.category} onChange=${(e) => setField('category', e.target.value)}>
+            ${CATS.map((c) => html`<option key=${c} value=${c}>${c}</option>`)}
+          </select>
+          ${formErr.category ? html`<div class="err" role="alert">${formErr.category}</div>` : null}
+        </div>
+        ${numField('price', 'قیمت ($)')}
+        ${numField('hp', 'قدرت (hp)')}
+        ${numField('zero_to_100', 'شتاب ۰–۱۰۰ (ثانیه)', { decimal: true })}
+        ${numField('top_speed', 'حداکثر سرعت (km/h)')}
+        ${numField('year', 'سال ساخت')}
+        ${numField('seats', 'ظرفیت (نفر)')}
+        ${textField('engine', 'پیشرانه', { max: 120 })}
+        ${textField('tagline', 'شعار کوتاه (اختیاری)', { max: 120 })}
+      </div>
+
+      <div class=${'fld' + (formErr.description ? ' bad' : '')}>
+        <label for="ad-description">توضیحات</label>
+        <textarea id="ad-description" rows="5" maxlength="2000" value=${form.description}
+          onInput=${(e) => setField('description', e.target.value)}></textarea>
+        ${formErr.description ? html`<div class="err" role="alert">${formErr.description}</div>` : html`<div class="hint">${fmt(form.description.length)} / ۲۰۰۰ کاراکتر</div>`}
+      </div>
+
+      <label class="chk adm-check">
+        <input type="checkbox" checked=${form.published} onChange=${(e) => setField('published', e.target.checked)}/>
+        <span>منتشر شود (در سایت نمایش داده شود)</span>
+      </label>
+
+      <div class="adm-actions">
+        <button class="btn" disabled=${saving} onClick=${save}>${saving ? 'در حال ذخیره…' : 'ذخیره'}</button>
+        <button class="btn ghost" onClick=${backToList}>انصراف</button>
+      </div>
+    </div>
+
+    ${mode === 'edit' && current ? photoBlock(current) : null}
+    ${mode === 'create' ? html`<p class="adm-note">پس از ذخیره، امکان بارگذاری عکس و فریم ۳۶۰ درجه فعال می‌شود.</p>` : null}
   </div></div>`;
 }

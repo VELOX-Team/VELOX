@@ -1,7 +1,15 @@
 import { defineConfig } from 'vite';
 
-// base باید نام ریپو باشد، چون سایت روی velox-team.github.io/VELOX منتشر می‌شود
 export default defineConfig({
   base: '/VELOX/',
-  build: { target: 'es2020' }
+  build: {
+    outDir: 'dist',
+    sourcemap: false,
+  },
+  server: {
+    port: 5173,
+  },
+  preview: {
+    port: 4173,
+  },
 });
